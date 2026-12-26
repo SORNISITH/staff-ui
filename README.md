@@ -40,7 +40,7 @@ err := staff.Init() // before the modules with these pages
 | `Roles` | `func(ctx, userID string) ([]string, error)` | none; `perms.UserRoles`, shown on the first page |
 | `Views` | `func(ctx, userID string) ([]string, error)` | none = no switch; the roles this person may look as, use `View` in `May` |
 | `Lang` | `string` | `"en"`, `"km"`, `"vi"`, `"zh"` |
-| `Languages` `LangOf` `LangAPI` | `[]Language{Code, Name}` `func(*gin.Context) string` `string` | none; a list in the menu, `lang.Lang` and `"/api/lang"` of `lang-api` |
+| `Languages` `LangOf` `LangAPI` | `[]Language{Code, Name, Flag}` `func(*gin.Context) string` `string` | none; a list in the menu, `lang.Lang` and `"/api/lang"` of `lang-api` |
 | `LangTexts` | `map[string]map[string]string` | none; `{"km": {"Orders": "ការកុម្ម៉ង់"}}` |
 | `Theme` | `string` | `"auto"`, `"light"`, `"dark"` |
 | `Texts` | `map[string]string` | none; `{"Dashboard": "Start"}` |

@@ -103,7 +103,11 @@ type Config struct {
 }
 
 // Language [Public]: one language to choose.
-type Language struct{ Code, Name string }
+type Language struct {
+	Code string // "km"
+	Name string // "ខ្មែរ"
+	Flag string // "/flags/km.svg", a small picture 3:2; "" -> none
+}
 
 // tongue [Private]: the texts and templates of one language.
 type tongue struct {
