@@ -39,7 +39,9 @@ err := staff.Init() // before the modules with these pages
 | `Overview` | `func(ctx, may func(areas ...string) bool) ([]Summary, error)` | none; boxes on the first page: `Name`, `URL`, `Areas`, `Numbers` |
 | `Roles` | `func(ctx, userID string) ([]string, error)` | none; `perms.UserRoles`, shown on the first page |
 | `Views` | `func(ctx, userID string) ([]string, error)` | none = no switch; the roles this person may look as, use `View` in `May` |
-| `Lang` | `string` | `"en"`, `"km"` |
+| `Lang` | `string` | `"en"`, `"km"`, `"vi"`, `"zh"` |
+| `Languages` `LangOf` `LangAPI` | `[]Language{Code, Name}` `func(*gin.Context) string` `string` | none; a list in the menu, `lang.Lang` and `"/api/lang"` of `lang-api` |
+| `LangTexts` | `map[string]map[string]string` | none; `{"km": {"Orders": "ការកុម្ម៉ង់"}}` |
 | `Theme` | `string` | `"auto"`, `"light"`, `"dark"` |
 | `Texts` | `map[string]string` | none; `{"Dashboard": "Start"}` |
 | `CSS` | `string` | none; menu and own pages |

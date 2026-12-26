@@ -88,22 +88,37 @@ type Config struct {
 	// Roles: names of the roles of a person, {"store_manager"}
 	Roles func(ctx context.Context, userID string) ([]string, error)
 	// Views: roles that this person may look as, {"cashier", "seller"}, none -> no switch; use View in May
-	Views   func(ctx context.Context, userID string) ([]string, error)
-	Lang    string            // "en" (default) | "km"
-	Theme   string            // "auto" (default) | "light" | "dark"
-	Texts   map[string]string // {"Dashboard": "Start"}
-	CSS     string            // added to the pages and the menu
-	PageCSS string            // ".top{display:none}", added to the pages of Config.Pages
+	Views func(ctx context.Context, userID string) ([]string, error)
+	Lang  string // "en" (default) | "km" | "vi" | "zh"
+	// Languages: {{"en", "English"}, {"km", "ខ្មែរ"}} -> a list in the menu, needs LangOf and LangAPI
+	Languages []Language
+	LangOf    func(c *gin.Context) string // lang.Lang of lang-api
+	LangAPI   string                      // "/api/lang", gets {"lang": "km"}
+	// LangTexts: {"km": {"Orders": "ការកុម្ម៉ង់"}}, like Texts for one language
+	LangTexts map[string]map[string]string
+	Theme     string            // "auto" (default) | "light" | "dark"
+	Texts     map[string]string // {"Dashboard": "Start"}
+	CSS       string            // added to the pages and the menu
+	PageCSS   string            // ".top{display:none}", added to the pages of Config.Pages
+}
+
+// Language [Public]: one language to choose.
+type Language struct{ Code, Name string }
+
+// tongue [Private]: the texts and templates of one language.
+type tongue struct {
+	code  string
+	texts map[string]string
+	pages *template.Template
 }
 
 // Module [Public]: the staff pages.
 type Module struct {
 	config Config
 	base   string
-	texts  map[string]string
+	langs  map[string]*tongue
 	areas  map[string][]string // path of a page -> its areas
-	pages  *template.Template
-	views  sync.Map // user ID -> role; shortcut: memory of one process, save it in the database for more servers
+	views  sync.Map            // user ID -> role; shortcut: memory of one process, save it in the database for more servers
 }
 
 // New [Public]: creates the module.
@@ -113,7 +128,7 @@ func New(config Config) *Module {
 			*value = fallback
 		}
 	}
-	return &Module{config: config, texts: map[string]string{}, areas: map[string][]string{}}
+	return &Module{config: config, langs: map[string]*tongue{}, areas: map[string][]string{}}
 }
 
 // Init [Public]: mounts the pages and puts the menu on the staff pages that are mounted later.
@@ -125,16 +140,14 @@ func (m *Module) Init() error {
 	if c.Theme != "auto" && c.Theme != "light" && c.Theme != "dark" {
 		return fmt.Errorf("staff-ui: unknown Theme %q", c.Theme)
 	}
-	if c.Lang != "en" {
-		source, err := web.ReadFile("web/" + c.Lang + ".json")
-		if err != nil {
-			return fmt.Errorf("staff-ui: unknown Lang %q", c.Lang)
-		}
-		if err := json.Unmarshal(source, &m.texts); err != nil {
-			return fmt.Errorf("staff-ui: %w", err)
+	if len(c.Languages) > 0 && (c.LangOf == nil || c.LangAPI == "") {
+		return errors.New("staff-ui: Languages needs LangOf and LangAPI")
+	}
+	for _, l := range append([]Language{{Code: c.Lang}}, c.Languages...) {
+		if err := m.learn(l.Code); err != nil {
+			return err
 		}
 	}
-	maps.Copy(m.texts, c.Texts)
 	if group, ok := c.Router.(interface{ BasePath() string }); ok {
 		m.base = strings.TrimRight(group.BasePath(), "/")
 	}
@@ -147,10 +160,6 @@ func (m *Module) Init() error {
 		}
 		m.areas[address.Path] = append(m.areas[address.Path], page.Areas...)
 		m.areas[m.base] = append(m.areas[m.base], page.Areas...)
-	}
-	var err error
-	if m.pages, err = template.New("").Funcs(template.FuncMap{"t": m.text, "icon": m.icon, "nice": m.nice}).ParseFS(web, "web/*.html"); err != nil {
-		return fmt.Errorf("staff-ui: %w", err)
 	}
 	script, err := web.ReadFile("web/staff.js")
 	if err != nil {
@@ -171,9 +180,41 @@ func (m *Module) Init() error {
 // Staff [Public]: reports if a person can open one of the staff pages.
 func (m *Module) Staff(userID string) bool { return m.config.May(userID, m.areas[m.base]...) }
 
+// learn [Private]: reads the texts and templates of a language.
+func (m *Module) learn(code string) error {
+	l := &tongue{code: code, texts: map[string]string{}}
+	if code != "en" {
+		source, err := web.ReadFile("web/" + code + ".json")
+		if err != nil {
+			return fmt.Errorf("staff-ui: unknown Lang %q", code)
+		}
+		if err := json.Unmarshal(source, &l.texts); err != nil {
+			return fmt.Errorf("staff-ui: %w", err)
+		}
+	}
+	maps.Copy(l.texts, m.config.Texts)
+	maps.Copy(l.texts, m.config.LangTexts[code])
+	var err error
+	if l.pages, err = template.New("").Funcs(template.FuncMap{"t": l.text, "icon": m.icon, "nice": l.nice}).ParseFS(web, "web/*.html"); err != nil {
+		return fmt.Errorf("staff-ui: %w", err)
+	}
+	m.langs[code] = l
+	return nil
+}
+
+// lang [Private]: the language of a visitor.
+func (m *Module) lang(c *gin.Context) *tongue {
+	if m.config.LangOf != nil {
+		if l := m.langs[m.config.LangOf(c)]; l != nil {
+			return l
+		}
+	}
+	return m.langs[m.config.Lang]
+}
+
 // text [Private]: translates a text.
-func (m *Module) text(text string) string {
-	if own := m.texts[text]; own != "" {
+func (l *tongue) text(text string) string {
+	if own := l.texts[text]; own != "" {
 		return own
 	}
 	return text
@@ -254,7 +295,7 @@ func (m *Module) handle(c *gin.Context) {
 			return
 		}
 		if c.Request.Method != http.MethodGet && strings.HasPrefix(path, m.config.API+"/") {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": m.text("You look as another role. Go back to your own role first.")})
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": m.lang(c).text("You look as another role. Go back to your own role first.")})
 			return
 		}
 		if c.Request.Method != http.MethodGet || !strings.Contains(c.GetHeader("Accept"), "text/html") {
@@ -318,17 +359,18 @@ func (m *Module) bar(c *gin.Context, user authapi.User, menu bool, view string) 
 	if err != nil {
 		_ = c.Error(err)
 	}
-	data := map[string]any{"Config": m.config, "Base": m.base, "User": name, "Views": views, "View": view, "CSS": template.CSS(strings.ReplaceAll(m.config.CSS, ":root", ":host") + barSheet), "PageCSS": template.CSS(m.config.PageCSS)}
+	l := m.lang(c)
+	data := map[string]any{"Config": m.config, "Lang": l.code, "Base": m.base, "User": name, "Views": views, "View": view, "CSS": template.CSS(strings.ReplaceAll(m.config.CSS, ":root", ":host") + barSheet), "PageCSS": template.CSS(m.config.PageCSS)}
 	var out bytes.Buffer
 	// The templates are tested, they can only fail with a broken Config.
 	if menu {
 		data["Groups"] = m.menu(user.ID)
-		if err := m.pages.ExecuteTemplate(&out, "bar.html", data); err != nil {
+		if err := l.pages.ExecuteTemplate(&out, "bar.html", data); err != nil {
 			return nil
 		}
 	}
 	if view != "" {
-		if err := m.pages.ExecuteTemplate(&out, "view.html", data); err != nil {
+		if err := l.pages.ExecuteTemplate(&out, "view.html", data); err != nil {
 			return nil
 		}
 	}
@@ -336,11 +378,11 @@ func (m *Module) bar(c *gin.Context, user authapi.User, menu bool, view string) 
 }
 
 // nice [Private]: "Store manager" of "store_manager".
-func (m *Module) nice(role string) string {
+func (l *tongue) nice(role string) string {
 	if role == "" {
 		return ""
 	}
-	return m.text(strings.ToUpper(role[:1]) + strings.ReplaceAll(role[1:], "_", " "))
+	return l.text(strings.ToUpper(role[:1]) + strings.ReplaceAll(role[1:], "_", " "))
 }
 
 // page [Route]: GET /admin/staff
@@ -373,13 +415,13 @@ func (m *Module) dashboard(c *gin.Context) {
 		}
 		for _, name := range names {
 			if name != "" && !slices.Contains(m.config.Customers, name) {
-				roles = append(roles, m.nice(name))
+				roles = append(roles, m.lang(c).nice(name))
 			}
 		}
 	}
 	for _, area := range m.config.Areas {
 		if may(area.Name) {
-			work = append(work, m.text(area.Text))
+			work = append(work, m.lang(c).text(area.Text))
 		}
 	}
 	m.show(c, http.StatusOK, "dashboard", map[string]any{"Boxes": boxes, "Roles": strings.Join(roles, ", "), "Work": strings.Join(work, ", ")})
@@ -389,9 +431,10 @@ func (m *Module) dashboard(c *gin.Context) {
 func (m *Module) show(c *gin.Context, status int, name string, data map[string]any) {
 	var out bytes.Buffer
 	user, _ := m.config.Auth.CurrentUser(c)
-	if err := m.pages.ExecuteTemplate(&out, "page.html", map[string]any{
-		"Config": m.config, "Base": m.base, "Mode": name, "Data": data, "CSS": template.CSS(sheet + m.config.CSS),
-		"Settings": map[string]any{"api": m.config.API, "login": m.config.LoginURL, "areas": m.config.Areas, "customers": m.config.Customers, "view": m.View(user.ID), "texts": m.texts},
+	l := m.lang(c)
+	if err := l.pages.ExecuteTemplate(&out, "page.html", map[string]any{
+		"Config": m.config, "Lang": l.code, "Base": m.base, "Mode": name, "Data": data, "CSS": template.CSS(sheet + m.config.CSS),
+		"Settings": map[string]any{"api": m.config.API, "login": m.config.LoginURL, "areas": m.config.Areas, "customers": m.config.Customers, "view": m.View(user.ID), "texts": l.texts},
 	}); err != nil {
 		_ = c.Error(err)
 		c.Status(http.StatusInternalServerError)

@@ -1,4 +1,5 @@
 {
+  "Language": "ភាសា",
   "Staff": "បុគ្គលិក", "You look as": "អ្នកកំពុងមើលជា", "Look as": "មើលជា", "Switch": "ប្ដូរ", "Back to my role": "ត្រឡប់ទៅតួនាទីខ្ញុំ", "Customer": "អតិថិជន", "You look as another role. Go back to your own role first.": "អ្នកកំពុងមើលជាតួនាទីផ្សេង។ សូមត្រឡប់ទៅតួនាទីរបស់អ្នកជាមុនសិន។", "Menu": "ម៉ឺនុយ", "Dashboard": "ផ្ទាំងគ្រប់គ្រង", "Staff and roles": "បុគ្គលិក និងតួនាទី", "People": "មនុស្ស", "Search": "ស្វែងរក", "Shop": "ហាង", "Overview": "ទិដ្ឋភាពទូទៅ", "Your work": "ការងាររបស់អ្នក", "Your role": "តួនាទីរបស់អ្នក", "You can work on": "អ្នកអាចធ្វើការលើ", "Open": "បើក", "Go to the shop": "ទៅហាង", "Sign out": "ចាកចេញ",
   "Only for the staff": "សម្រាប់តែបុគ្គលិក", "Your account may not open this page. Ask the main admin for a role.": "គណនីរបស់អ្នកមិនអាចបើកទំព័រនេះបានទេ។ សូមសុំតួនាទីពីអ្នកគ្រប់គ្រងធំ។",
   "You can look at this page. Only the main admin (root) can change it.": "អ្នកអាចមើលទំព័រនេះ។ មានតែអ្នកគ្រប់គ្រងធំ (root) ទេដែលអាចកែបាន។",
