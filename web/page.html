@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="{{.Config.Lang}}" data-theme="{{.Config.Theme}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{.Config.Title}}</title>
+<style>{{.CSS}}</style>
+</head>
+<body>
+<main>
+{{if eq .Mode "closed"}}<h1>{{t "Only for the staff"}}</h1>
+<p>{{t "Your account may not open this page. Ask the main admin for a role."}}</p>
+<p><a class="btn" href="{{.Config.HomeURL}}">{{t "Go to the shop"}}</a></p>
+{{else if eq .Mode "dashboard"}}{{with .Data}}<div class="numbers">{{range .Boxes}}{{$box := .}}{{range .Numbers}}{{if .Wait}}<a href="{{$box.URL}}"{{if ne .Value "0"}} class="wait"{{end}}><span>{{t $box.Name}}</span><b>{{.Value}}</b><small>{{t .Name}}</small></a>{{end}}{{end}}{{end}}</div>
+<h1>{{t "Overview"}}</h1>
+<section class="panel"><h2>{{t "Your work"}}</h2><table class="mine"><tbody>{{if .Roles}}<tr><th>{{t "Your role"}}</th><td>{{.Roles}}</td></tr>{{end}}<tr><th>{{t "You can work on"}}</th><td>{{.Work}}</td></tr></tbody></table></section>
+<div class="boxes">{{range .Boxes}}<section class="panel"><h2>{{t .Name}} <a href="{{.URL}}">{{t "Open"}}</a></h2><table><tbody>{{range .Numbers}}<tr{{if and .Wait (ne .Value "0")}} class="wait"{{end}}><td>{{t .Name}}</td><td>{{.Value}}</td></tr>{{end}}</tbody></table></section>{{end}}</div>{{end}}
+{{else}}<h1>{{t "Staff and roles"}}</h1>
+<p id="note" role="status" hidden></p>
+<p id="only" hidden>{{t "You can look at this page. Only the main admin (root) can change it."}}</p>
+<section class="panel"><h2>{{t "Staff"}}</h2><div class="scroll"><table><thead><tr><th>{{t "Name"}}</th><th>{{t "Email"}}</th><th>{{t "Roles"}}</th><th></th></tr></thead><tbody id="people"></tbody></table></div></section>
+<section class="panel" data-root hidden><h2>{{t "Add a staff member"}}</h2><form id="add" class="fields">
+<label>{{t "Email"}}<input name="email" type="email" required maxlength="254" autocomplete="off"></label>
+<label>{{t "Role"}}<select name="role" required></select></label>
+<label data-new hidden>{{t "Name"}}<input name="username" maxlength="100" autocomplete="off"></label>
+<label data-new hidden>{{t "Password"}}<input name="password" type="password" autocomplete="new-password"></label>
+<button class="primary">{{t "Add"}}</button></form></section>
+<section class="panel"><h2>{{t "Roles"}}</h2><div class="scroll"><table id="roles"><thead></thead><tbody></tbody></table></div></section>
+<section class="panel" data-root hidden><h2>{{t "New role"}}</h2><form id="role" class="fields">
+<label>{{t "Name"}}<input name="name" required maxlength="60" pattern="[^\/]+" autocomplete="off"></label>
+<label>{{t "What it is for"}}<input name="description" maxlength="200" autocomplete="off"></label>
+<button class="primary">{{t "Make the role"}}</button></form></section>
+<script type="application/json" id="settings">{{.Settings}}</script>
+<script type="module" src="{{.Base}}/web/staff.js"></script>{{end}}
+</main>
+</body>
+</html>

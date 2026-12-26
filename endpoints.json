@@ -1,0 +1,4 @@
+[
+  {"method": "GET", "path": "/admin", "label": "Staff dashboard", "description": "Overview of the own work and the menu, only for the staff.", "expect_status": 200, "expect_body": "Dashboard"},
+  {"method": "GET", "path": "/admin/staff", "label": "Staff and roles", "description": "List of the staff, add, remove, roles.", "expect_status": 200, "expect_body": "id=\"people\""}
+]

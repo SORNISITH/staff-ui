@@ -1,0 +1,460 @@
+// Package staffui:
+//
+//	s := staffui.New(staffui.Config{Router: r, Auth: auth, May: may, Pages: pages, Areas: areas})
+//	err := s.Init() // before the modules with staff pages
+//
+// Routes: GET /admin  GET /admin/staff  POST /admin/view
+// Custom: Config{Prefix: "/staff", Lang: "km", CSS: ":root{--nz-staff:#1f5fa8}"}
+package staffui
+
+import (
+	"bytes"
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html/template"
+	"maps"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+
+	authapi "github.com/SORNISITH/auth-api"
+	"github.com/gin-gonic/gin"
+)
+
+//go:embed web
+var web embed.FS
+
+//go:embed web/staff.css
+var sheet string
+
+//go:embed web/bar.css
+var barSheet string
+
+// StaffArea [Public]: the work area of the staff list, May must be true only for people who manage the staff.
+const StaffArea = "staff"
+
+// Page [Public]: a page in the menu; only the staff of one of its areas can open it.
+type Page struct {
+	Name  string
+	URL   string   // "/admin/orders", or "/admin/shop#/admin/sales"
+	Group string   // "Shop", title in the menu
+	Areas []string // {"orders"}
+}
+
+// Area [Public]: a kind of work that a role can have, saved as the permission "manage" on Name.
+type Area struct {
+	Name string // "orders"
+	Text string // "Orders"
+}
+
+// Summary [Public]: the state of one kind of work, a box on the first page.
+type Summary struct {
+	Name    string // "Shops"
+	URL     string // "/sell/admin"
+	Areas   []string
+	Numbers []Number
+}
+
+// Number [Public]: one line of a Summary.
+type Number struct {
+	Name  string // "Waiting"
+	Value string // "5"
+	Wait  bool   // true -> somebody has to do it, also shown on top
+}
+
+// Config [Public]: settings and dependencies.
+type Config struct {
+	Router    gin.IRouter
+	Auth      authapi.Authenticator
+	May       func(userID string, areas ...string) bool // true when the person works in one of the areas
+	Prefix    string                                    // "/admin" (default)
+	Title     string                                    // "Staff" (default)
+	HomeURL   string                                    // "/" (default), the page for customers
+	LoginURL  string                                    // "/login" (default)
+	LogoutURL string                                    // "/api/logout", "" -> no button
+	API       string                                    // "/api/perm" (default), routes of auth-perm
+	Pages     []Page                                    // the menu
+	Icons     map[string]string                         // {"Shop": "M4 4h16v16H4z"}: icon of a group, the path of a 24x24 SVG
+	Areas     []Area                                    // what a role can do
+	Customers []string                                  // {"seller"}: roles that are not staff
+	// Overview: the boxes of the first page; may tells if the person works in an area, so you read only what is needed
+	Overview func(ctx context.Context, may func(areas ...string) bool) ([]Summary, error)
+	// Roles: names of the roles of a person, {"store_manager"}
+	Roles func(ctx context.Context, userID string) ([]string, error)
+	// Views: roles that this person may look as, {"cashier", "seller"}, none -> no switch; use View in May
+	Views   func(ctx context.Context, userID string) ([]string, error)
+	Lang    string            // "en" (default) | "km"
+	Theme   string            // "auto" (default) | "light" | "dark"
+	Texts   map[string]string // {"Dashboard": "Start"}
+	CSS     string            // added to the pages and the menu
+	PageCSS string            // ".top{display:none}", added to the pages of Config.Pages
+}
+
+// Module [Public]: the staff pages.
+type Module struct {
+	config Config
+	base   string
+	texts  map[string]string
+	areas  map[string][]string // path of a page -> its areas
+	pages  *template.Template
+	views  sync.Map // user ID -> role; shortcut: memory of one process, save it in the database for more servers
+}
+
+// New [Public]: creates the module.
+func New(config Config) *Module {
+	for value, fallback := range map[*string]string{&config.Prefix: "/admin", &config.Title: "Staff", &config.HomeURL: "/", &config.LoginURL: "/login", &config.API: "/api/perm", &config.Lang: "en", &config.Theme: "auto"} {
+		if *value == "" {
+			*value = fallback
+		}
+	}
+	return &Module{config: config, texts: map[string]string{}, areas: map[string][]string{}}
+}
+
+// Init [Public]: mounts the pages and puts the menu on the staff pages that are mounted later.
+func (m *Module) Init() error {
+	c := &m.config
+	if c.Router == nil || c.Auth == nil || c.May == nil {
+		return errors.New("staff-ui: Router, Auth and May are required")
+	}
+	if c.Theme != "auto" && c.Theme != "light" && c.Theme != "dark" {
+		return fmt.Errorf("staff-ui: unknown Theme %q", c.Theme)
+	}
+	if c.Lang != "en" {
+		source, err := web.ReadFile("web/" + c.Lang + ".json")
+		if err != nil {
+			return fmt.Errorf("staff-ui: unknown Lang %q", c.Lang)
+		}
+		if err := json.Unmarshal(source, &m.texts); err != nil {
+			return fmt.Errorf("staff-ui: %w", err)
+		}
+	}
+	maps.Copy(m.texts, c.Texts)
+	if group, ok := c.Router.(interface{ BasePath() string }); ok {
+		m.base = strings.TrimRight(group.BasePath(), "/")
+	}
+	m.base += c.Prefix
+	c.Pages = append(append([]Page{{Name: "Dashboard", URL: m.base}}, c.Pages...), Page{Name: "Staff and roles", URL: m.base + "/staff", Group: "People", Areas: []string{StaffArea}})
+	for _, page := range c.Pages[1:] {
+		address, err := url.Parse(page.URL)
+		if err != nil || !strings.HasPrefix(address.Path, "/") || len(page.Areas) == 0 {
+			return fmt.Errorf("staff-ui: page %q needs a URL with / and Areas", page.Name)
+		}
+		m.areas[address.Path] = append(m.areas[address.Path], page.Areas...)
+		m.areas[m.base] = append(m.areas[m.base], page.Areas...)
+	}
+	var err error
+	if m.pages, err = template.New("").Funcs(template.FuncMap{"t": m.text, "icon": m.icon, "nice": m.nice}).ParseFS(web, "web/*.html"); err != nil {
+		return fmt.Errorf("staff-ui: %w", err)
+	}
+	script, err := web.ReadFile("web/staff.js")
+	if err != nil {
+		return fmt.Errorf("staff-ui: %w", err)
+	}
+	c.Router.Use(m.handle)
+	c.Router.GET(c.Prefix, m.dashboard)
+	c.Router.GET(c.Prefix+"/staff", m.page)
+	c.Router.POST(c.Prefix+"/view", m.handleView)
+	c.Router.GET(c.Prefix+"/web/staff.js", func(g *gin.Context) {
+		g.Header("Cache-Control", "no-cache")
+		g.Header("X-Content-Type-Options", "nosniff")
+		g.Data(http.StatusOK, "text/javascript; charset=utf-8", script)
+	})
+	return nil
+}
+
+// Staff [Public]: reports if a person can open one of the staff pages.
+func (m *Module) Staff(userID string) bool { return m.config.May(userID, m.areas[m.base]...) }
+
+// text [Private]: translates a text.
+func (m *Module) text(text string) string {
+	if own := m.texts[text]; own != "" {
+		return own
+	}
+	return text
+}
+
+// icon [Private]: the icon of a group.
+func (m *Module) icon(group string) string {
+	if own := m.config.Icons[group]; own != "" {
+		return own
+	}
+	return "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"
+}
+
+// Customer [Public]: the role in View of somebody without any role.
+const Customer = "customer"
+
+// View [Public]: returns the role this person looks as now, "" for the own rights.
+func (m *Module) View(userID string) string {
+	role, _ := m.views.Load(userID)
+	name, _ := role.(string)
+	return name
+}
+
+// mayView [Private]: returns the roles a person can look as.
+func (m *Module) mayView(ctx context.Context, userID string) ([]string, error) {
+	if m.config.Views == nil || userID == "" {
+		return nil, nil
+	}
+	roles, err := m.config.Views(ctx, userID)
+	if err != nil || len(roles) == 0 {
+		return nil, err
+	}
+	return append([]string{Customer}, slices.DeleteFunc(slices.Clone(roles), func(role string) bool { return role == "" || role == Customer })...), nil
+}
+
+// handleView [Route]: POST /admin/view, form field "role", "" = back to the own rights
+func (m *Module) handleView(c *gin.Context) {
+	if http.NewCrossOriginProtection().Check(c.Request) != nil {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	user, _ := m.config.Auth.CurrentUser(c)
+	role := c.PostForm("role")
+	if role == "" {
+		m.views.Delete(user.ID)
+		c.Redirect(http.StatusSeeOther, m.base)
+		return
+	}
+	roles, err := m.mayView(c.Request.Context(), user.ID)
+	if err != nil {
+		_ = c.Error(err)
+		c.AbortWithStatus(http.StatusInternalServerError)
+		return
+	}
+	if !slices.Contains(roles, role) {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	m.views.Store(user.ID, role)
+	if m.Staff(user.ID) {
+		c.Redirect(http.StatusSeeOther, m.base)
+	} else {
+		c.Redirect(http.StatusSeeOther, m.config.HomeURL)
+	}
+}
+
+// handle [Private]: lets only the staff open the staff pages, adds the menu, and the way back for people who look as another role.
+func (m *Module) handle(c *gin.Context) {
+	path := c.Request.URL.Path
+	areas, ours := m.areas[path]
+	if !ours && m.config.Views == nil {
+		return
+	}
+	user, ok := m.config.Auth.CurrentUser(c)
+	view := m.View(user.ID)
+	if !ours {
+		if view == "" {
+			return
+		}
+		if c.Request.Method != http.MethodGet && strings.HasPrefix(path, m.config.API+"/") {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": m.text("You look as another role. Go back to your own role first.")})
+			return
+		}
+		if c.Request.Method != http.MethodGet || !strings.Contains(c.GetHeader("Accept"), "text/html") {
+			return
+		}
+	}
+	c.Header("Cache-Control", "no-store")
+	if !ok {
+		c.Redirect(http.StatusSeeOther, m.config.LoginURL)
+		c.Abort()
+		return
+	}
+	// A saved copy in the browser has the menu of another role.
+	c.Request.Header.Del("If-None-Match")
+	c.Request.Header.Del("If-Modified-Since")
+	w := &writer{ResponseWriter: c.Writer}
+	c.Writer = w
+	defer func() { c.Writer = w.ResponseWriter }() // also after a panic, so the error page is sent
+	open := ours && m.config.May(user.ID, areas...)
+	if ours && !open {
+		c.Abort()
+		m.show(c, http.StatusForbidden, "closed", nil)
+	} else {
+		c.Next()
+	}
+	w.send(m.bar(c, user, open, view))
+}
+
+// group [Private]: a part of the menu.
+type group struct {
+	Name  string
+	Pages []Page
+}
+
+// menu [Private]: the pages of one person.
+func (m *Module) menu(userID string) []group {
+	var groups []group
+	for i, page := range m.config.Pages {
+		if i > 0 && !m.config.May(userID, page.Areas...) {
+			continue
+		}
+		at := len(groups) - 1
+		for at >= 0 && groups[at].Name != page.Group {
+			at--
+		}
+		if at < 0 {
+			groups, at = append(groups, group{Name: page.Group}), len(groups)
+		}
+		groups[at].Pages = append(groups[at].Pages, page)
+	}
+	return groups
+}
+
+// bar [Private]: the menu as HTML, and the switch of the role.
+func (m *Module) bar(c *gin.Context, user authapi.User, menu bool, view string) []byte {
+	name := user.Username
+	if name == "" {
+		name = user.Email
+	}
+	views, err := m.mayView(c.Request.Context(), user.ID)
+	if err != nil {
+		_ = c.Error(err)
+	}
+	data := map[string]any{"Config": m.config, "Base": m.base, "User": name, "Views": views, "View": view, "CSS": template.CSS(strings.ReplaceAll(m.config.CSS, ":root", ":host") + barSheet), "PageCSS": template.CSS(m.config.PageCSS)}
+	var out bytes.Buffer
+	// The templates are tested, they can only fail with a broken Config.
+	if menu {
+		data["Groups"] = m.menu(user.ID)
+		if err := m.pages.ExecuteTemplate(&out, "bar.html", data); err != nil {
+			return nil
+		}
+	}
+	if view != "" {
+		if err := m.pages.ExecuteTemplate(&out, "view.html", data); err != nil {
+			return nil
+		}
+	}
+	return out.Bytes()
+}
+
+// nice [Private]: "Store manager" of "store_manager".
+func (m *Module) nice(role string) string {
+	if role == "" {
+		return ""
+	}
+	return m.text(strings.ToUpper(role[:1]) + strings.ReplaceAll(role[1:], "_", " "))
+}
+
+// page [Route]: GET /admin/staff
+func (m *Module) page(c *gin.Context) { m.show(c, http.StatusOK, "staff", nil) }
+
+// dashboard [Route]: GET /admin
+func (m *Module) dashboard(c *gin.Context) {
+	user, _ := m.config.Auth.CurrentUser(c)
+	may := func(areas ...string) bool { return m.config.May(user.ID, areas...) }
+	var boxes []Summary
+	var roles, work []string
+	if m.config.Overview != nil {
+		all, err := m.config.Overview(c.Request.Context(), may)
+		if err != nil {
+			_ = c.Error(err)
+		}
+		for _, box := range all {
+			if may(box.Areas...) {
+				boxes = append(boxes, box)
+			}
+		}
+	}
+	if m.config.Roles != nil {
+		names, err := m.config.Roles(c.Request.Context(), user.ID)
+		if err != nil {
+			_ = c.Error(err)
+		}
+		if view := m.View(user.ID); view != "" {
+			names = []string{view}
+		}
+		for _, name := range names {
+			if name != "" && !slices.Contains(m.config.Customers, name) {
+				roles = append(roles, m.nice(name))
+			}
+		}
+	}
+	for _, area := range m.config.Areas {
+		if may(area.Name) {
+			work = append(work, m.text(area.Text))
+		}
+	}
+	m.show(c, http.StatusOK, "dashboard", map[string]any{"Boxes": boxes, "Roles": strings.Join(roles, ", "), "Work": strings.Join(work, ", ")})
+}
+
+// show [Private]: sends one of the own pages.
+func (m *Module) show(c *gin.Context, status int, name string, data map[string]any) {
+	var out bytes.Buffer
+	user, _ := m.config.Auth.CurrentUser(c)
+	if err := m.pages.ExecuteTemplate(&out, "page.html", map[string]any{
+		"Config": m.config, "Base": m.base, "Mode": name, "Data": data, "CSS": template.CSS(sheet + m.config.CSS),
+		"Settings": map[string]any{"api": m.config.API, "login": m.config.LoginURL, "areas": m.config.Areas, "customers": m.config.Customers, "view": m.View(user.ID), "texts": m.texts},
+	}); err != nil {
+		_ = c.Error(err)
+		c.Status(http.StatusInternalServerError)
+		return
+	}
+	c.Data(status, "text/html; charset=utf-8", out.Bytes())
+}
+
+var body = regexp.MustCompile(`(?i)<body(\s[^>]*)?>`)
+
+// writer [Private]: keeps the whole page until the menu is in it.
+type writer struct {
+	gin.ResponseWriter
+	held   bytes.Buffer
+	status int
+}
+
+// WriteHeader [Public]: keeps the status.
+func (w *writer) WriteHeader(status int) {
+	if status > 0 {
+		w.status = status
+	}
+}
+
+// WriteHeaderNow [Public]: waits for send.
+func (w *writer) WriteHeaderNow() {}
+
+// Write [Public]: keeps the data.
+func (w *writer) Write(data []byte) (int, error) { return w.held.Write(data) }
+
+// WriteString [Public]: keeps the text.
+func (w *writer) WriteString(text string) (int, error) { return w.held.WriteString(text) }
+
+// Status [Public]: returns the kept status.
+func (w *writer) Status() int {
+	if w.status == 0 {
+		return http.StatusOK
+	}
+	return w.status
+}
+
+// Size [Public]: returns the size so far.
+func (w *writer) Size() int { return w.held.Len() }
+
+// Written [Public]: reports if there is an answer.
+func (w *writer) Written() bool { return w.held.Len() > 0 || w.status != 0 }
+
+// Flush [Public]: waits for send.
+func (w *writer) Flush() {}
+
+// send [Private]: sends the page, with the menu after <body>.
+func (w *writer) send(bar []byte) {
+	if !w.Written() {
+		return // an error page of another module comes later
+	}
+	page, head := w.held.Bytes(), w.Header()
+	if at := body.FindIndex(page); len(bar) > 0 && at != nil && strings.HasPrefix(head.Get("Content-Type"), "text/html") && head.Get("Content-Encoding") == "" {
+		page = bytes.Join([][]byte{page[:at[1]], bar, page[at[1]:]}, nil)
+		for _, name := range []string{"Content-Length", "ETag", "Last-Modified"} {
+			head.Del(name)
+		}
+		head.Set("Cache-Control", "no-store")
+	}
+	w.ResponseWriter.WriteHeader(w.Status())
+	_, _ = w.ResponseWriter.Write(page)
+}
