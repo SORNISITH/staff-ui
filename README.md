@@ -101,7 +101,7 @@ staff = staffui.New(staffui.Config{
 | `GET` | `/admin` | overview of the own work |
 | `GET` | `/admin/staff` | staff and roles |
 | `POST` | `/admin/view` form `role=cashier` | with `Views`: look as this role, empty = back |
-| `GET` | `/admin/web/staff.js` | script |
+| `GET` | `/admin/web/staff.js` `/admin/web/bar.js` | scripts |
 
 ## Who can do what
 

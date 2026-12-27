@@ -165,19 +165,21 @@ func (m *Module) Init() error {
 		m.areas[address.Path] = append(m.areas[address.Path], page.Areas...)
 		m.areas[m.base] = append(m.areas[m.base], page.Areas...)
 	}
-	script, err := web.ReadFile("web/staff.js")
-	if err != nil {
-		return fmt.Errorf("staff-ui: %w", err)
-	}
 	c.Router.Use(m.handle)
 	c.Router.GET(c.Prefix, m.dashboard)
 	c.Router.GET(c.Prefix+"/staff", m.page)
 	c.Router.POST(c.Prefix+"/view", m.handleView)
-	c.Router.GET(c.Prefix+"/web/staff.js", func(g *gin.Context) {
-		g.Header("Cache-Control", "no-cache")
-		g.Header("X-Content-Type-Options", "nosniff")
-		g.Data(http.StatusOK, "text/javascript; charset=utf-8", script)
-	})
+	for _, name := range []string{"staff.js", "bar.js"} {
+		script, err := web.ReadFile("web/" + name)
+		if err != nil {
+			return fmt.Errorf("staff-ui: %w", err)
+		}
+		c.Router.GET(c.Prefix+"/web/"+name, func(g *gin.Context) {
+			g.Header("Cache-Control", "no-cache")
+			g.Header("X-Content-Type-Options", "nosniff")
+			g.Data(http.StatusOK, "text/javascript; charset=utf-8", script)
+		})
+	}
 	return nil
 }
 
