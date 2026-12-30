@@ -1,5 +1,7 @@
 # staff-ui: Staff dashboard for Go
 
+**[Example](https://sornisith.github.io/example/staff-ui)**
+
 A separate area for the staff of a Gin app: a menu with a red top, a first page that shows each person the state of their own work, and a page to manage staff and roles. It also puts the menu on the staff pages of your other modules and keeps everybody else out. It works with `auth-api` and `auth-perm`.
 
 ## Configuration
