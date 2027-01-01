@@ -42,6 +42,7 @@ err := staff.Init() // before the modules with these pages
 | `Roles` | `func(ctx, userID string) ([]string, error)` | none; `perms.UserRoles`, shown on the first page |
 | `Views` | `func(ctx, userID string) ([]string, error)` | none = no switch; the roles this person may look as, use `View` in `May` |
 | `DB` `Dialect` `Table` | `*sql.DB` `string` `string` | none = memory of one server, `"sqlite"`, `"nz_staff_views"`; saves who looks as which role |
+| `Scale` `Width` | `float64` `int` | `1`, `280`; `1.4`: all staff pages and the menu are bigger on a computer; pixels of the menu, one third of the window at most |
 | `Lang` | `string` | `"en"`, `"km"`, `"vi"`, `"zh"` |
 | `Languages` `LangOf` `LangAPI` | `[]Language{Code, Name, Flag}` `func(*gin.Context) string` `string` | none; a list in the menu, `lang.Lang` and `"/api/lang"` of `lang-api` |
 | `LangTexts` | `map[string]map[string]string` | none; `{"km": {"Orders": "ការកុម្ម៉ង់"}}` |

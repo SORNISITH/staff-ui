@@ -95,9 +95,11 @@ type Config struct {
 	Views func(ctx context.Context, userID string) ([]string, error)
 	// DB: saves who looks as which role, for more servers and after a restart; nil -> memory of one server
 	DB      *sql.DB
-	Dialect string // "sqlite" (default) | "postgres" | "mysql"
-	Table   string // "nz_staff_views" (default)
-	Lang    string // "en" (default) | "km" | "vi" | "zh"
+	Dialect string  // "sqlite" (default) | "postgres" | "mysql"
+	Table   string  // "nz_staff_views" (default)
+	Scale   float64 // 1 (default), 1.4: all staff pages and the menu are bigger on a computer
+	Width   int     // 280 (default), pixels of the menu on a computer, one third of the window at most
+	Lang    string  // "en" (default) | "km" | "vi" | "zh"
 	// Languages: {{"en", "English"}, {"km", "ខ្មែរ"}} -> a list in the menu, needs LangOf and LangAPI
 	Languages []Language
 	LangOf    func(c *gin.Context) string // lang.Lang of lang-api
@@ -147,6 +149,12 @@ func New(config Config) *Module {
 			*value = fallback
 		}
 	}
+	if config.Scale == 0 {
+		config.Scale = 1
+	}
+	if config.Width == 0 {
+		config.Width = 280
+	}
 	return &Module{config: config, langs: map[string]*tongue{}, areas: map[string][]string{}, saved: dbtable.Table[look]{DB: config.DB, Dialect: config.Dialect, Name: config.Table}}
 }
 
@@ -158,6 +166,9 @@ func (m *Module) Init() error {
 	}
 	if c.Theme != "auto" && c.Theme != "light" && c.Theme != "dark" {
 		return fmt.Errorf("staff-ui: unknown Theme %q", c.Theme)
+	}
+	if !(c.Scale >= 0.5 && c.Scale <= 3) || c.Width < 200 || c.Width > 800 {
+		return errors.New("staff-ui: Scale must be 0.5 to 3, Width 200 to 800")
 	}
 	if len(c.Languages) > 0 && (c.LangOf == nil || c.LangAPI == "") {
 		return errors.New("staff-ui: Languages needs LangOf and LangAPI")
@@ -416,6 +427,9 @@ func (m *Module) menu(userID string) []group {
 	return groups
 }
 
+// wide [Private]: the width of the menu on a computer.
+func (m *Module) wide() string { return fmt.Sprintf("min(%dpx,34vw)", m.config.Width) }
+
 // bar [Private]: the menu as HTML, and the switch of the role.
 func (m *Module) bar(c *gin.Context, user authapi.User, menu bool, view string) []byte {
 	name := user.Username
@@ -427,7 +441,7 @@ func (m *Module) bar(c *gin.Context, user authapi.User, menu bool, view string) 
 		_ = c.Error(err)
 	}
 	l := m.lang(c)
-	data := map[string]any{"Config": m.config, "Lang": l.code, "Base": m.base, "User": name, "Views": views, "View": view, "CSS": template.CSS(strings.ReplaceAll(m.config.CSS, ":root", ":host") + barSheet), "PageCSS": template.CSS(m.config.PageCSS)}
+	data := map[string]any{"Config": m.config, "Lang": l.code, "Base": m.base, "User": name, "Views": views, "View": view, "CSS": template.CSS(strings.ReplaceAll(m.config.CSS, ":root", ":host") + fmt.Sprintf(":host{--size:1;--wide:%s}@media(min-width:62rem){:host{--size:%g}}", m.wide(), m.config.Scale) + barSheet), "Wide": template.CSS(m.wide()), "Percent": template.CSS(fmt.Sprintf("%.4g", m.config.Scale*100)), "PageCSS": template.CSS(m.config.PageCSS)}
 	var out bytes.Buffer
 	// The templates are tested, they can only fail with a broken Config.
 	if menu {

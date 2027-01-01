@@ -44,7 +44,7 @@ func open(t *testing.T, config Config) *gin.Engine {
 
 func TestStaffOnly(t *testing.T) {
 	r := open(t, Config{
-		LogoutURL: "/api/logout", PageCSS: ".top{display:none}",
+		LogoutURL: "/api/logout", Scale: 1.4, Width: 420, PageCSS: ".top{display:none}",
 		Pages: []Page{{Name: "Orders", URL: "/admin/shop#/admin", Areas: []string{"orders"}}, {Name: "Sales", URL: "/admin/shop#/admin/sales", Areas: []string{"reports"}}, {Name: "Visitors", URL: "/visits", Areas: []string{"reports"}}},
 		Areas: []Area{{"orders", "Orders work"}, {"reports", "Reports work"}}, Customers: []string{"seller"},
 		Roles: func(context.Context, string) ([]string, error) { return []string{"night_shift", "seller"}, nil },
