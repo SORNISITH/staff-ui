@@ -10,11 +10,13 @@ package staffui
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -22,8 +24,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	authapi "github.com/SORNISITH/auth-api"
+	dbtable "github.com/SORNISITH/db-table"
 	"github.com/gin-gonic/gin"
 )
 
@@ -89,7 +93,11 @@ type Config struct {
 	Roles func(ctx context.Context, userID string) ([]string, error)
 	// Views: roles that this person may look as, {"cashier", "seller"}, none -> no switch; use View in May
 	Views func(ctx context.Context, userID string) ([]string, error)
-	Lang  string // "en" (default) | "km" | "vi" | "zh"
+	// DB: saves who looks as which role, for more servers and after a restart; nil -> memory of one server
+	DB      *sql.DB
+	Dialect string // "sqlite" (default) | "postgres" | "mysql"
+	Table   string // "nz_staff_views" (default)
+	Lang    string // "en" (default) | "km" | "vi" | "zh"
 	// Languages: {{"en", "English"}, {"km", "ខ្មែរ"}} -> a list in the menu, needs LangOf and LangAPI
 	Languages []Language
 	LangOf    func(c *gin.Context) string // lang.Lang of lang-api
@@ -122,17 +130,24 @@ type Module struct {
 	base   string
 	langs  map[string]*tongue
 	areas  map[string][]string // path of a page -> its areas
-	views  sync.Map            // user ID -> role; shortcut: memory of one process, save it in the database for more servers
+	views  sync.Map            // without DB: user ID -> role
+	saved  dbtable.Table[look]
+}
+
+// look [Private]: a person who looks as another role now.
+type look struct {
+	User string `db:"user_id,key,size=191"`
+	Role string `db:"role,size=191"`
 }
 
 // New [Public]: creates the module.
 func New(config Config) *Module {
-	for value, fallback := range map[*string]string{&config.Prefix: "/admin", &config.Title: "Staff", &config.HomeURL: "/", &config.LoginURL: "/login", &config.API: "/api/perm", &config.Lang: "en", &config.Theme: "auto"} {
+	for value, fallback := range map[*string]string{&config.Dialect: "sqlite", &config.Table: "nz_staff_views", &config.Prefix: "/admin", &config.Title: "Staff", &config.HomeURL: "/", &config.LoginURL: "/login", &config.API: "/api/perm", &config.Lang: "en", &config.Theme: "auto"} {
 		if *value == "" {
 			*value = fallback
 		}
 	}
-	return &Module{config: config, langs: map[string]*tongue{}, areas: map[string][]string{}}
+	return &Module{config: config, langs: map[string]*tongue{}, areas: map[string][]string{}, saved: dbtable.Table[look]{DB: config.DB, Dialect: config.Dialect, Name: config.Table}}
 }
 
 // Init [Public]: mounts the pages and puts the menu on the staff pages that are mounted later.
@@ -150,6 +165,13 @@ func (m *Module) Init() error {
 	for _, l := range append([]Language{{Code: c.Lang}}, c.Languages...) {
 		if err := m.learn(l.Code); err != nil {
 			return err
+		}
+	}
+	if c.DB != nil && c.Views != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := m.saved.Sync(ctx); err != nil {
+			return fmt.Errorf("staff-ui: %w", err)
 		}
 	}
 	if group, ok := c.Router.(interface{ BasePath() string }); ok {
@@ -239,9 +261,40 @@ const Customer = "customer"
 
 // View [Public]: returns the role this person looks as now, "" for the own rights.
 func (m *Module) View(userID string) string {
+	if m.config.DB != nil {
+		if userID == "" || m.config.Views == nil {
+			return ""
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		rows, err := m.saved.Find(ctx, "WHERE user_id = ?", userID)
+		if err != nil {
+			slog.Error("staff-ui: role of the view", "error", err)
+		}
+		if len(rows) == 0 {
+			return ""
+		}
+		return rows[0].Role
+	}
 	role, _ := m.views.Load(userID)
 	name, _ := role.(string)
 	return name
+}
+
+// setView [Private]: saves the role a person looks as, "" for the own rights.
+func (m *Module) setView(ctx context.Context, userID, role string) error {
+	if m.config.DB == nil {
+		if m.views.Delete(userID); role != "" {
+			m.views.Store(userID, role)
+		}
+		return nil
+	}
+	return dbtable.Tx(ctx, m.config.DB, func(tx *sql.Tx) error {
+		if _, err := m.saved.In(tx).Exec(ctx, "DELETE FROM {t} WHERE user_id = ?", userID); err != nil || role == "" {
+			return err
+		}
+		return m.saved.In(tx).Insert(ctx, look{userID, role})
+	})
 }
 
 // mayView [Private]: returns the roles a person can look as.
@@ -265,7 +318,11 @@ func (m *Module) handleView(c *gin.Context) {
 	user, _ := m.config.Auth.CurrentUser(c)
 	role := c.PostForm("role")
 	if role == "" {
-		m.views.Delete(user.ID)
+		if err := m.setView(c.Request.Context(), user.ID, ""); err != nil {
+			_ = c.Error(err)
+			c.AbortWithStatus(http.StatusInternalServerError)
+			return
+		}
 		c.Redirect(http.StatusSeeOther, m.base)
 		return
 	}
@@ -279,7 +336,11 @@ func (m *Module) handleView(c *gin.Context) {
 		c.AbortWithStatus(http.StatusForbidden)
 		return
 	}
-	m.views.Store(user.ID, role)
+	if err := m.setView(c.Request.Context(), user.ID, role); err != nil {
+		_ = c.Error(err)
+		c.AbortWithStatus(http.StatusInternalServerError)
+		return
+	}
 	if m.Staff(user.ID) {
 		c.Redirect(http.StatusSeeOther, m.base)
 	} else {

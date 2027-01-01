@@ -1,15 +1,21 @@
 package staffui
 
 import (
+	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	authapi "github.com/SORNISITH/auth-api"
+	dbconnector "github.com/SORNISITH/db-connector"
 	"github.com/gin-gonic/gin"
 )
 
@@ -128,9 +134,34 @@ func TestTexts(t *testing.T) {
 }
 
 func TestView(t *testing.T) {
+	t.Run("memory", func(t *testing.T) { testView(t, nil, "") })
+	for dialect, dsn := range map[string]string{
+		"sqlite":   filepath.Join(t.TempDir(), "x.db"),
+		"postgres": cmp.Or(os.Getenv("DB_TEST_POSTGRES_DSN"), "postgres://nzshare:nzshare@127.0.0.1:5432/nzshare?sslmode=disable"),
+		"mysql":    cmp.Or(os.Getenv("DB_TEST_MYSQL_DSN"), "nzshare:nzshare@tcp(127.0.0.1:3306)/nzshare?parseTime=true"),
+	} {
+		t.Run(dialect, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			db, err := dbconnector.Open(ctx, dbconnector.Config{Dialect: dbconnector.Dialect(dialect), DSN: dsn})
+			if err != nil {
+				if dialect == "sqlite" {
+					t.Fatal(err)
+				}
+				t.Skip("no server: ", err)
+			}
+			defer db.Close()
+			defer db.DB.Exec("DROP TABLE nz_staff_views_test")
+			testView(t, db.DB, dialect)
+		})
+	}
+}
+
+// server: one of the servers of an app.
+func server(t *testing.T, db *sql.DB, dialect string) *gin.Engine {
 	var m *Module
 	r := gin.New()
-	m = New(Config{Router: r, Auth: fakeAuth{}, Pages: []Page{{Name: "Orders", URL: "/orders", Areas: []string{"orders"}}},
+	m = New(Config{DB: db, Dialect: dialect, Table: "nz_staff_views_test", Router: r, Auth: fakeAuth{}, Pages: []Page{{Name: "Orders", URL: "/orders", Areas: []string{"orders"}}},
 		Views: func(_ context.Context, id string) ([]string, error) {
 			if id != "root" {
 				return nil, nil
@@ -150,6 +181,14 @@ func TestView(t *testing.T) {
 	r.GET("/orders", page)
 	r.GET("/", page)
 	r.POST("/api/perm/roles", func(c *gin.Context) { c.Status(204) })
+	return r
+}
+
+func testView(t *testing.T, db *sql.DB, dialect string) {
+	servers, turn := []*gin.Engine{server(t, db, dialect)}, 0
+	if db != nil { // every request goes to the other server
+		servers = append(servers, server(t, db, dialect))
+	}
 	call := func(user, method, path, role string) (int, string, string) {
 		w, q := httptest.NewRecorder(), httptest.NewRequest(method, path, strings.NewReader("role="+role))
 		q.Header.Set("User", user)
@@ -159,7 +198,8 @@ func TestView(t *testing.T) {
 		if role == "evil" {
 			q.Header.Set("Sec-Fetch-Site", "cross-site")
 		}
-		r.ServeHTTP(w, q)
+		turn++
+		servers[turn%len(servers)].ServeHTTP(w, q)
 		return w.Code, w.Header().Get("Location"), w.Body.String()
 	}
 	for _, step := range []struct {

@@ -41,6 +41,7 @@ err := staff.Init() // before the modules with these pages
 | `Overview` | `func(ctx, may func(areas ...string) bool) ([]Summary, error)` | none; boxes on the first page: `Name`, `URL`, `Areas`, `Numbers` |
 | `Roles` | `func(ctx, userID string) ([]string, error)` | none; `perms.UserRoles`, shown on the first page |
 | `Views` | `func(ctx, userID string) ([]string, error)` | none = no switch; the roles this person may look as, use `View` in `May` |
+| `DB` `Dialect` `Table` | `*sql.DB` `string` `string` | none = memory of one server, `"sqlite"`, `"nz_staff_views"`; saves who looks as which role |
 | `Lang` | `string` | `"en"`, `"km"`, `"vi"`, `"zh"` |
 | `Languages` `LangOf` `LangAPI` | `[]Language{Code, Name, Flag}` `func(*gin.Context) string` `string` | none; a list in the menu, `lang.Lang` and `"/api/lang"` of `lang-api` |
 | `LangTexts` | `map[string]map[string]string` | none; `{"km": {"Orders": "ការកុម្ម៉ង់"}}` |
@@ -85,7 +86,7 @@ staff = staffui.New(staffui.Config{
 })
 ```
 
-- The view belongs to the account: it changes all devices of this person, and ends with "Back to my role" or a restart.
+- The view belongs to the account: it changes all devices of this person, and ends with "Back to my role"; without `DB` also with a restart.
 - Staff and roles cannot be changed while you look as another role.
 - An element with the class `nz-bar` is hidden on staff pages.
 
